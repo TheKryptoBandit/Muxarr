@@ -1,0 +1,39 @@
+name: Manual Tag Release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+
+permissions:
+  contents: write
+  packages: write
+  id-token: write
+
+jobs:
+  ensure-release:
+    runs-on: ubuntu-latest
+    outputs:
+      tag_name: ${{ github.ref_name }}
+      version: ${{ steps.ver.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Extract SemVer
+        id: ver
+        run: echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+
+      - name: Create GitHub Release with auto-generated notes
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+
+  publish:
+    needs: ensure-release
+    uses: ./.github/workflows/_build-release.yml
+    with:
+      tag_name: ${{ needs.ensure-release.outputs.tag_name }}
+      version: ${{ needs.ensure-release.outputs.version }}
+    secrets: inherit

@@ -1,0 +1,38 @@
+# Example Muxarr configuration file
+# Pass with: muxarr --config=config.yaml
+# Any setting can also be overridden via MUXARR_* environment variables or CLI flags.
+
+mode: all-in-one          # all-in-one | server | worker
+listen_addr: ":8265"
+data_dir: "./data"
+scratch_dir: "./scratch"
+log_level: "info"
+
+# Leave empty on server to auto-generate and persist in SQLite.
+# Required on standalone remote workers.
+auth_token: ""
+
+# Custom paths if ffmpeg/ffprobe are not on PATH
+ffmpeg_path: "ffmpeg"
+ffprobe_path: "ffprobe"
+
+# Worker settings (applies to embedded worker in all-in-one mode & standalone workers)
+server_url: ""            # e.g. "http://192.168.1.10:8265" (worker mode only)
+node_name: ""             # defaults to system hostname
+gpu_slots: 1              # simultaneous hardware GPU encodes
+cpu_slots: 1              # simultaneous CPU encodes or fast remuxes
+low_priority: true        # run ffmpeg at low OS priority (nice +15 / BelowNormal)
+scan_concurrency: 4       # concurrent ffprobe workers during library scans
+
+# File access mode for remote workers:
+#   auto   - use direct shared path if readable, otherwise transfer via HTTP
+#   direct - require direct NAS path access (fail if unmounted)
+#   http   - always stream media over HTTP from server
+transfer_mode: "auto"
+
+# Optional path mappings for cross-OS workers (e.g. Linux Docker server -> Windows worker)
+path_mappings:
+  # - server_prefix: "/media/movies"
+  #   local_prefix: "Z:\\movies"
+  # - server_prefix: "/media/tv"
+  #   local_prefix: "\\\\NAS\\media\\tv"

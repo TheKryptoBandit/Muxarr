@@ -1,0 +1,39 @@
+services:
+  muxarr:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+    image: muxarr:latest
+    container_name: muxarr
+    restart: unless-stopped
+    ports:
+      - "8265:8265"
+    environment:
+      # Modes: "all-in-one" (server + embedded worker) | "server" (coordinator only) | "worker"
+      - MUXARR_MODE=all-in-one
+      - MUXARR_DATA_DIR=/data
+      - MUXARR_SCRATCH_DIR=/scratch
+      - MUXARR_GPU_SLOTS=2
+      - MUXARR_CPU_SLOTS=1
+      - MUXARR_LOW_PRIORITY=true
+      # Optional: pin a fixed worker auth token (otherwise auto-generated on first boot)
+      # - MUXARR_TOKEN=change-me-secret-token
+      - TZ=America/Chicago
+    volumes:
+      - ./data:/data
+      # Fast local SSD scratch (or /dev/shm for RAM scratch if you have spare RAM)
+      - ./scratch:/scratch
+      # Mount your media libraries here
+      - /path/to/media:/media
+    # --- Intel Quick Sync (QSV / Arc) & AMD VAAPI on Linux Hosts ---
+    # Comment this block out if running on a host without /dev/dri (e.g. Windows Docker Desktop)
+    devices:
+      - /dev/dri:/dev/dri
+    # --- NVIDIA NVENC (uncomment if using an NVIDIA GPU with nvidia-container-toolkit) ---
+    # deploy:
+    #   resources:
+    #     reservations:
+    #       devices:
+    #         - driver: nvidia
+    #           count: all
+    #           capabilities: [gpu, video]

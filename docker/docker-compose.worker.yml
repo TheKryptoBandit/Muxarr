@@ -1,0 +1,23 @@
+# Standalone Linux Docker Worker Node — connects to an existing Muxarr Server
+services:
+  muxarr-worker:
+    image: muxarr:latest
+    container_name: muxarr-worker
+    restart: unless-stopped
+    environment:
+      - MUXARR_MODE=worker
+      - MUXARR_SERVER_URL=http://192.168.1.10:8265
+      - MUXARR_TOKEN=paste-your-worker-token-here
+      - MUXARR_NODE_NAME=linux-qsv-worker
+      - MUXARR_GPU_SLOTS=2
+      - MUXARR_CPU_SLOTS=1
+      # "auto" tries direct mounted paths first and falls back to HTTP transfer automatically
+      - MUXARR_TRANSFER_MODE=auto
+      # Optional path mapping if mount path differs from server:
+      # - MUXARR_PATH_MAPS=/media=/mnt/nas-media
+    volumes:
+      - /tmp/muxarr-scratch:/scratch
+      # Mount NAS directly for zero extra transfer hop (optional — HTTP fallback works without it)
+      - /path/to/media:/media
+    devices:
+      - /dev/dri:/dev/dri

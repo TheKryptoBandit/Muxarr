@@ -1,0 +1,15 @@
+/data/
+/scratch/
+/dist/
+web/node_modules/
+web/dist/*
+!web/dist/.gitkeep
+*.exe
+*.db
+*.db-shm
+*.db-wal
+.env
+config.yaml
+.antigravity/
+.agents/
+*.tsbuildinfo

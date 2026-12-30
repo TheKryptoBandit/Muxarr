@@ -1,0 +1,13 @@
+.git
+.antigravity/
+.agents/
+data/
+scratch/
+dist/
+web/node_modules/
+web/dist/
+*.tsbuildinfo
+*.exe
+*.db
+*.db-shm
+*.db-wal
