@@ -61,3 +61,17 @@ func ResumeProcess(pid int) error {
 	}
 	return nil
 }
+
+// KillProcess forcefully terminates a Windows process (resuming first if suspended).
+func KillProcess(pid int) error {
+	if pid <= 0 {
+		return nil
+	}
+	_ = ResumeProcess(pid)
+	h, err := syscall.OpenProcess(syscall.PROCESS_TERMINATE, false, uint32(pid))
+	if err != nil {
+		return err
+	}
+	defer syscall.CloseHandle(h)
+	return syscall.TerminateProcess(h, 1)
+}

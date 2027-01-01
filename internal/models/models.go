@@ -290,6 +290,7 @@ type EncoderCapability struct {
 
 // HardwareCapabilities summarizes a worker's tested encoding features.
 type HardwareCapabilities struct {
+	OS            string              `json:"os,omitempty"`
 	FFmpegVersion string              `json:"ffmpeg_version"`
 	CPUCores      int                 `json:"cpu_cores"`
 	VAAPIDevice   string              `json:"vaapi_device,omitempty"`

@@ -14,12 +14,19 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/muxarr/muxarr/internal/ffprobe"
 	"github.com/muxarr/muxarr/internal/models"
 	"github.com/muxarr/muxarr/internal/planner"
 	"github.com/muxarr/muxarr/internal/procprio"
+)
+
+// Watchdog timeouts guarding against hung GPU/FFmpeg processes.
+var (
+	EncodeStallTimeout  = 5 * time.Minute
+	SimpleFFmpegTimeout = 10 * time.Minute
 )
 
 // ProgressMetrics represents parsed real-time metrics from FFmpeg's -progress pipe.
@@ -440,7 +447,10 @@ func RunEncode(
 	args = append(args, "-progress", "pipe:1", "-stats_period", "0.5")
 	args = append(args, fullArgs...)
 
-	cmd := exec.CommandContext(ctx, ffmpegPath, args...)
+	encodeCtx, cancelEncode := context.WithCancel(ctx)
+	defer cancelEncode()
+
+	cmd := exec.CommandContext(encodeCtx, ffmpegPath, args...)
 	procprio.PrepareCommand(cmd, lowPriority)
 
 	stdout, err := cmd.StdoutPipe()
@@ -464,9 +474,51 @@ func RunEncode(
 	}
 
 	var (
-		wg        sync.WaitGroup
-		tailLines = newRingBuffer(40)
+		wg            sync.WaitGroup
+		tailLines     = newRingBuffer(40)
+		lastActivity  atomic.Int64
+		lastOutTimeUs atomic.Int64
+		stalled       atomic.Bool
+		doneCh        = make(chan struct{})
 	)
+	lastActivity.Store(time.Now().UnixNano())
+	lastOutTimeUs.Store(-1)
+
+	// Watchdog: terminate the entire FFmpeg process group/tree if context is canceled
+	// or if encoding stops advancing for EncodeStallTimeout while not paused.
+	stallTimeout := EncodeStallTimeout
+	go func() {
+		checkInterval := 5 * time.Second
+		if stallTimeout > 0 && stallTimeout/4 < checkInterval {
+			checkInterval = stallTimeout / 4
+		}
+		if checkInterval < 50*time.Millisecond {
+			checkInterval = 50 * time.Millisecond
+		}
+		ticker := time.NewTicker(checkInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-doneCh:
+				return
+			case <-ctx.Done():
+				_ = procprio.KillProcess(pid)
+				cancelEncode()
+				return
+			case <-ticker.C:
+				if pauseCtrl != nil && pauseCtrl.IsPaused() {
+					lastActivity.Store(time.Now().UnixNano())
+					continue
+				}
+				if stallTimeout > 0 && time.Since(time.Unix(0, lastActivity.Load())) >= stallTimeout {
+					stalled.Store(true)
+					_ = procprio.KillProcess(pid)
+					cancelEncode()
+					return
+				}
+			}
+		}
+	}()
 
 	// Capture stderr tail for diagnostics.
 	wg.Add(1)
@@ -484,6 +536,7 @@ func RunEncode(
 	go func() {
 		defer wg.Done()
 		sc := bufio.NewScanner(stdout)
+		sc.Buffer(make([]byte, 0, 64*1024), 512*1024)
 		var cur ProgressMetrics
 		for sc.Scan() {
 			line := strings.TrimSpace(sc.Text())
@@ -510,6 +563,10 @@ func RunEncode(
 			case "out_time_us":
 				if us, err := strconv.ParseInt(v, 10, 64); err == nil && us >= 0 {
 					cur.OutTimeSec = float64(us) / 1_000_000.0
+					if us > lastOutTimeUs.Load() {
+						lastOutTimeUs.Store(us)
+						lastActivity.Store(time.Now().UnixNano())
+					}
 				}
 			case "progress":
 				if totalDurationSec > 0 {
@@ -522,6 +579,7 @@ func RunEncode(
 				if v == "end" {
 					cur.Percent = 100
 					cur.ETASec = 0
+					lastActivity.Store(time.Now().UnixNano())
 				}
 				if onProgress != nil {
 					onProgress(cur)
@@ -530,9 +588,14 @@ func RunEncode(
 		}
 	}()
 
-	waitErr := cmd.Wait()
+	// Drain stdout/stderr pipes before calling cmd.Wait() per os/exec contract.
 	wg.Wait()
+	close(doneCh)
+	waitErr := cmd.Wait()
 	logTail := tailLines.String()
+	if stalled.Load() {
+		return logTail, fmt.Errorf("ffmpeg stalled: no encoding progress for %s", stallTimeout)
+	}
 	if waitErr != nil {
 		return logTail, fmt.Errorf("ffmpeg failed: %w", waitErr)
 	}
@@ -711,7 +774,10 @@ func runSimpleFFmpeg(ctx context.Context, ffmpegPath string, args []string, lowP
 	if ffmpegPath == "" {
 		ffmpegPath = "ffmpeg"
 	}
-	cmd := exec.CommandContext(ctx, ffmpegPath, args...)
+	runCtx, cancelRun := context.WithCancel(ctx)
+	defer cancelRun()
+
+	cmd := exec.CommandContext(runCtx, ffmpegPath, args...)
 	procprio.PrepareCommand(cmd, lowPriority)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
@@ -724,7 +790,51 @@ func runSimpleFFmpeg(ctx context.Context, ffmpegPath string, args []string, lowP
 		pauseCtrl.Register(pid)
 		defer pauseCtrl.Unregister(pid)
 	}
+
+	var (
+		timedOut atomic.Bool
+		doneCh   = make(chan struct{})
+	)
+	timeout := SimpleFFmpegTimeout
+	go func() {
+		var elapsed time.Duration
+		checkInterval := 2 * time.Second
+		if timeout > 0 && timeout/4 < checkInterval {
+			checkInterval = timeout / 4
+		}
+		if checkInterval < 50*time.Millisecond {
+			checkInterval = 50 * time.Millisecond
+		}
+		ticker := time.NewTicker(checkInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-doneCh:
+				return
+			case <-ctx.Done():
+				_ = procprio.KillProcess(pid)
+				cancelRun()
+				return
+			case <-ticker.C:
+				if pauseCtrl != nil && pauseCtrl.IsPaused() {
+					continue
+				}
+				elapsed += checkInterval
+				if timeout > 0 && elapsed >= timeout {
+					timedOut.Store(true)
+					_ = procprio.KillProcess(pid)
+					cancelRun()
+					return
+				}
+			}
+		}
+	}()
+
 	err := cmd.Wait()
+	close(doneCh)
+	if timedOut.Load() {
+		return stderr.String(), fmt.Errorf("ffmpeg helper timed out after %s", timeout)
+	}
 	return stderr.String(), err
 }
 

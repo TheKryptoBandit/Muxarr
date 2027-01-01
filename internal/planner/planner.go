@@ -455,27 +455,51 @@ func buildVideoArgs(plan *models.ExecutionPlan, enc *models.EncoderCapability, v
 		if is10 {
 			pix = "p010le"
 		}
-		plan.FilterVideo = fmt.Sprintf("format=%s,hwupload", pix)
+		plan.FilterVideo = fmt.Sprintf("format=%s,hwupload=extra_hw_frames=64", pix)
 		plan.VideoArgs = append(plan.VideoArgs, "-c:v", enc.Name, "-qp", q)
 
 	case "qsv":
-		if runtime.GOOS == "linux" && (enc.Device != "" || caps.VAAPIDevice != "") {
-			dev := enc.Device
-			if dev == "" {
-				dev = caps.VAAPIDevice
+		targetOS := caps.OS
+		if targetOS == "" {
+			if enc.Device != "" || caps.VAAPIDevice != "" {
+				targetOS = "linux"
+			} else {
+				targetOS = runtime.GOOS
 			}
-			plan.InputArgs = append(plan.InputArgs, "-init_hw_device", "qsv=qsv:hw_any,child_device="+dev)
+		}
+		dev := enc.Device
+		if dev == "" {
+			dev = caps.VAAPIDevice
+		}
+		if targetOS == "linux" && dev != "" {
+			plan.InputArgs = append(plan.InputArgs,
+				"-init_hw_device", "vaapi=va:"+dev,
+				"-init_hw_device", "qsv=qs@va",
+				"-filter_hw_device", "qs",
+			)
+		} else {
+			plan.InputArgs = append(plan.InputArgs,
+				"-init_hw_device", "qsv=qs:hw_any",
+				"-filter_hw_device", "qs",
+			)
+		}
+		if canQSVHWDecode(v) {
+			plan.InputArgs = append(plan.InputArgs, "-hwaccel", "qsv", "-hwaccel_device", "qs")
 		}
 		pix := "nv12"
 		if is10 {
 			pix = "p010le"
 		}
+		plan.FilterVideo = fmt.Sprintf("format=%s,hwupload=extra_hw_frames=64", pix)
 		plan.VideoArgs = append(plan.VideoArgs,
 			"-c:v", enc.Name,
 			"-preset", "medium",
 			"-global_quality", q,
-			"-pix_fmt", pix,
+			"-async_depth", "4",
 		)
+		if enc.Name == "hevc_qsv" && is10 {
+			plan.VideoArgs = append(plan.VideoArgs, "-profile:v", "main10")
+		}
 
 	case "nvenc":
 		pix := "yuv420p"
@@ -815,5 +839,21 @@ func mapAudioEncoder(codec string) string {
 		return "ac3"
 	default:
 		return codec
+	}
+}
+
+// canQSVHWDecode returns true for codecs reliably supported by Intel QSV hardware
+// decoders (notably excluding 10-bit H.264 Hi10P, which Intel Quick Sync does not decode).
+func canQSVHWDecode(v *models.ProbeStream) bool {
+	if v == nil {
+		return false
+	}
+	switch strings.ToLower(v.CodecName) {
+	case "h264", "avc":
+		return v.BitDepth <= 8
+	case "hevc", "h265", "vp9", "av1":
+		return true
+	default:
+		return false
 	}
 }

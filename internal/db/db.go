@@ -163,6 +163,7 @@ func (s *Store) migrate() error {
 			error_msg TEXT NOT NULL DEFAULT '',
 			started_at TEXT,
 			finished_at TEXT,
+			updated_at TEXT NOT NULL DEFAULT '',
 			created_at TEXT NOT NULL,
 			FOREIGN KEY(file_id) REFERENCES media_files(id) ON DELETE CASCADE
 		);`,
@@ -179,7 +180,33 @@ func (s *Store) migrate() error {
 			return fmt.Errorf("migrate sqlite: %w", err)
 		}
 	}
+	if err := s.ensureColumn("jobs", "updated_at", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		return fmt.Errorf("migrate sqlite jobs.updated_at: %w", err)
+	}
 	return nil
+}
+
+func (s *Store) ensureColumn(table, column, colDef string) error {
+	rows, err := s.sql.Query("PRAGMA table_info(" + table + ")")
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var (
+			cid      int
+			name     string
+			ctype    string
+			notnull  int
+			dflt     sql.NullString
+			pk       int
+		)
+		if err := rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk); err == nil && name == column {
+			return nil
+		}
+	}
+	_, err = s.sql.Exec("ALTER TABLE " + table + " ADD COLUMN " + column + " " + colDef)
+	return err
 }
 
 func (s *Store) seedDefaults(envToken, defaultScratch string) error {
@@ -1232,18 +1259,20 @@ func (s *Store) CreateJob(j models.Job) error {
 	if j.StartedAt != nil {
 		started = j.StartedAt.UTC().Format(time.RFC3339Nano)
 	}
+	nowStr := now.Format(time.RFC3339Nano)
 	_, err := s.sql.Exec(`INSERT INTO jobs(
 		id, file_id, library_id, file_name, rel_path, node_id, node_name,
 		status, stage, encoder_used, backend_used, is_hw_accel, quality_used,
-		original_size, command_line, started_at, created_at
-	) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		original_size, command_line, started_at, updated_at, created_at
+	) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		j.ID, j.FileID, j.LibraryID, j.FileName, j.RelPath, j.NodeID, j.NodeName,
 		j.Status, j.Stage, j.EncoderUsed, j.BackendUsed, boolToInt(j.IsHWAccel), j.QualityUsed,
-		j.OriginalSize, j.CommandLine, started, j.CreatedAt.Format(time.RFC3339Nano))
+		j.OriginalSize, j.CommandLine, started, nowStr, j.CreatedAt.Format(time.RFC3339Nano))
 	return err
 }
 
 func (s *Store) UpdateJobProgress(jobID string, u models.JobProgressUpdate) error {
+	now := time.Now().UTC().Format(time.RFC3339Nano)
 	sampleJSON := marshalOptional(u.Sample)
 	_, err := s.sql.Exec(`UPDATE jobs SET
 		status=CASE WHEN status='canceled' THEN 'canceled' ELSE ? END,
@@ -1255,12 +1284,13 @@ func (s *Store) UpdateJobProgress(jobID string, u models.JobProgressUpdate) erro
 		estimated_size=CASE WHEN ?>0 THEN ? ELSE estimated_size END,
 		command_line=CASE WHEN ?<>'' THEN ? ELSE command_line END,
 		sample_json=CASE WHEN ?<>'' THEN ? ELSE sample_json END,
-		log_tail=CASE WHEN ?<>'' THEN ? ELSE log_tail END
+		log_tail=CASE WHEN ?<>'' THEN ? ELSE log_tail END,
+		updated_at=?
 		WHERE id=?`,
 		u.Status, u.Stage, u.ProgressPct, u.FPS, u.Speed, u.BitrateKbps, u.ETASec,
 		u.EncoderUsed, u.EncoderUsed, u.BackendUsed, u.BackendUsed, boolToInt(u.IsHWAccel),
 		u.QualityUsed, u.QualityUsed, u.EstimatedSize, u.EstimatedSize,
-		u.CommandLine, u.CommandLine, sampleJSON, sampleJSON, u.LogTail, u.LogTail, jobID)
+		u.CommandLine, u.CommandLine, sampleJSON, sampleJSON, u.LogTail, u.LogTail, now, jobID)
 	return err
 }
 
@@ -1280,23 +1310,23 @@ func (s *Store) CompleteJob(jobID string, req models.JobCompleteRequest) error {
 		command_line=CASE WHEN ?<>'' THEN ? ELSE command_line END,
 		sample_json=CASE WHEN ?<>'' THEN ? ELSE sample_json END,
 		log_tail=CASE WHEN ?<>'' THEN ? ELSE log_tail END,
-		error_msg=?, finished_at=?
+		error_msg=?, finished_at=?, updated_at=?
 		WHERE id=?`,
 		req.Status, pct, pct, req.OutputSize, req.SavedBytes,
 		req.EncoderUsed, req.EncoderUsed, req.BackendUsed, req.BackendUsed,
 		req.QualityUsed, req.QualityUsed, req.CommandLine, req.CommandLine,
-		sampleJSON, sampleJSON, req.LogTail, req.LogTail, req.ErrorMsg, now, jobID)
+		sampleJSON, sampleJSON, req.LogTail, req.LogTail, req.ErrorMsg, now, now, jobID)
 	return err
 }
 
 func (s *Store) CancelJob(jobID string) error {
 	now := time.Now().UTC().Format(time.RFC3339Nano)
-	_, err := s.sql.Exec(`UPDATE jobs SET status='canceled', finished_at=? WHERE id=? AND status IN ('queued','sampling','transcoding','verifying','uploading')`, now, jobID)
+	_, err := s.sql.Exec(`UPDATE jobs SET status='canceled', finished_at=?, updated_at=? WHERE id=? AND status IN ('queued','sampling','transcoding','verifying','uploading')`, now, now, jobID)
 	return err
 }
 
 func (s *Store) ListCanceledJobsForNode(nodeID string) ([]string, error) {
-	cutoff := time.Now().UTC().Add(-2 * time.Minute).Format(time.RFC3339Nano)
+	cutoff := time.Now().UTC().Add(-30 * time.Minute).Format(time.RFC3339Nano)
 	rows, err := s.sql.Query(`SELECT id FROM jobs WHERE node_id=? AND status='canceled' AND finished_at >= ?`, nodeID, cutoff)
 	if err != nil {
 		return nil, err
@@ -1310,6 +1340,38 @@ func (s *Store) ListCanceledJobsForNode(nodeID string) ([]string, error) {
 		}
 	}
 	return ids, nil
+}
+
+// ReapStalledJobs marks active jobs with no progress updates for longer than maxIdle
+// as failed and requeues their media files so a silent worker/GPU hang cannot stick forever.
+func (s *Store) ReapStalledJobs(maxIdle time.Duration) (int, error) {
+	if maxIdle <= 0 {
+		return 0, nil
+	}
+	now := time.Now().UTC()
+	cutoff := now.Add(-maxIdle).Format(time.RFC3339Nano)
+	nowStr := now.Format(time.RFC3339Nano)
+
+	rows, err := s.sql.Query(`SELECT id, file_id FROM jobs
+		WHERE status IN ('queued','sampling','transcoding','verifying','uploading')
+		AND COALESCE(NULLIF(updated_at, ''), started_at, created_at) < ?`, cutoff)
+	if err != nil {
+		return 0, err
+	}
+	var pairs [][2]string
+	for rows.Next() {
+		var jid, fid string
+		if rows.Scan(&jid, &fid) == nil {
+			pairs = append(pairs, [2]string{jid, fid})
+		}
+	}
+	rows.Close()
+
+	for _, p := range pairs {
+		_, _ = s.sql.Exec(`UPDATE jobs SET status='failed', error_msg='job stalled (no progress updates received)', finished_at=?, updated_at=? WHERE id=?`, nowStr, nowStr, p[0])
+		_, _ = s.sql.Exec(`UPDATE media_files SET status='queued', updated_at=? WHERE id=? AND status='processing'`, nowStr, p[1])
+	}
+	return len(pairs), nil
 }
 
 func (s *Store) RequeueJobsForOfflineNodes(nodeIDs []string) error {

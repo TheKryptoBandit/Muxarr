@@ -246,3 +246,83 @@ func TestMP4SubtitleCompatibility(t *testing.T) {
 		t.Fatalf("unexpected MP4 remux args: %s", plan.CommandPreview)
 	}
 }
+
+func TestQSVAndVAAPIPipelineFlags(t *testing.T) {
+	prof := models.Profile{
+		Video: models.VideoRules{
+			Enabled:           true,
+			TargetCodec:       "hevc",
+			BitDepth:          "10bit",
+			HDRPolicy:         "preserve",
+			QualityPreset:     "balanced",
+			EncoderPreference: "qsv",
+		},
+		Container: models.ContainerRules{Target: "mkv"},
+	}
+
+	// 1. Windows QSV worker with 8-bit H.264 4K source -> HW decode + QSV init + extra_hw_frames + async_depth + main10
+	pv8 := models.ProbeStream{Index: 0, CodecType: "video", CodecName: "h264", BitDepth: 8, Width: 3840, Height: 2160}
+	probe8 := &models.ProbeResult{Container: "mkv", DurationSec: 1800, PrimaryVideo: &pv8, Streams: []models.ProbeStream{pv8}}
+	winCaps := models.HardwareCapabilities{
+		OS: "windows",
+		Encoders: []models.EncoderCapability{
+			{Name: "hevc_qsv", Codec: "hevc", Backend: "qsv", IsHW: true, Supports10Bit: true},
+		},
+	}
+	winPlan, err := Plan(probe8, prof, winCaps)
+	if err != nil {
+		t.Fatalf("Windows QSV Plan error: %v", err)
+	}
+	for _, want := range []string{
+		"-init_hw_device qsv=qs:hw_any",
+		"-filter_hw_device qs",
+		"-hwaccel qsv -hwaccel_device qs",
+		"-vf format=p010le,hwupload=extra_hw_frames=64",
+		"-c:v hevc_qsv",
+		"-async_depth 4",
+		"-profile:v main10",
+	} {
+		if !strings.Contains(winPlan.CommandPreview, want) {
+			t.Errorf("Windows QSV command missing %q: %s", want, winPlan.CommandPreview)
+		}
+	}
+
+	// 2. Linux QSV worker with 10-bit H.264 (Hi10P) -> VAAPI-derived QSV init, NO -hwaccel qsv
+	pv10 := models.ProbeStream{Index: 0, CodecType: "video", CodecName: "h264", BitDepth: 10, Width: 1920, Height: 1080}
+	probe10 := &models.ProbeResult{Container: "mkv", DurationSec: 1800, PrimaryVideo: &pv10, Streams: []models.ProbeStream{pv10}}
+	linuxCaps := models.HardwareCapabilities{
+		OS:          "linux",
+		VAAPIDevice: "/dev/dri/renderD128",
+		Encoders: []models.EncoderCapability{
+			{Name: "hevc_qsv", Codec: "hevc", Backend: "qsv", IsHW: true, Supports10Bit: true, Device: "/dev/dri/renderD128"},
+			{Name: "hevc_vaapi", Codec: "hevc", Backend: "vaapi", IsHW: true, Supports10Bit: true, Device: "/dev/dri/renderD128"},
+		},
+	}
+	linuxPlan, err := Plan(probe10, prof, linuxCaps)
+	if err != nil {
+		t.Fatalf("Linux QSV Plan error: %v", err)
+	}
+	for _, want := range []string{
+		"-init_hw_device vaapi=va:/dev/dri/renderD128",
+		"-init_hw_device qsv=qs@va",
+		"-filter_hw_device qs",
+		"hwupload=extra_hw_frames=64",
+	} {
+		if !strings.Contains(linuxPlan.CommandPreview, want) {
+			t.Errorf("Linux QSV command missing %q: %s", want, linuxPlan.CommandPreview)
+		}
+	}
+	if strings.Contains(linuxPlan.CommandPreview, "-hwaccel qsv") {
+		t.Errorf("10-bit H.264 should not use -hwaccel qsv: %s", linuxPlan.CommandPreview)
+	}
+
+	// 3. VAAPI uses extra_hw_frames=64
+	prof.Video.EncoderPreference = "vaapi"
+	vaapiPlan, err := Plan(probe8, prof, linuxCaps)
+	if err != nil {
+		t.Fatalf("VAAPI Plan error: %v", err)
+	}
+	if !strings.Contains(vaapiPlan.CommandPreview, "hwupload=extra_hw_frames=64") {
+		t.Errorf("VAAPI command missing extra_hw_frames=64: %s", vaapiPlan.CommandPreview)
+	}
+}

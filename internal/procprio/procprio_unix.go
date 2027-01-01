@@ -37,3 +37,12 @@ func ResumeProcess(pid int) error {
 	}
 	return syscall.Kill(-pid, syscall.SIGCONT)
 }
+
+// KillProcess forcefully terminates the entire Unix process group.
+func KillProcess(pid int) error {
+	if pid <= 0 {
+		return nil
+	}
+	_ = syscall.Kill(-pid, syscall.SIGCONT)
+	return syscall.Kill(-pid, syscall.SIGKILL)
+}

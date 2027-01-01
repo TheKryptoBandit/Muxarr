@@ -425,6 +425,18 @@ func (a *Agent) executeJob(parentCtx context.Context, assign models.JobAssignmen
 		estSize = sampleRes.ProjectedTotalBytes
 	}
 
+	// Non-blocking progress dispatcher so slow/failed HTTP calls can never backpressure FFmpeg's stdout pipe.
+	progCh := make(chan models.JobProgressUpdate, 1)
+	progDone := make(chan struct{})
+	go func() {
+		defer close(progDone)
+		for upd := range progCh {
+			pctx, pcancel := context.WithTimeout(jobCtx, 5*time.Second)
+			a.reportProgress(pctx, jobID, upd)
+			pcancel()
+		}
+	}()
+
 	var lastPush time.Time
 	logTail, err := transcode.RunEncode(
 		jobCtx, a.cfg.FFmpegPath, localInputPath, outTmp, plan,
@@ -434,7 +446,7 @@ func (a *Agent) executeJob(parentCtx context.Context, assign models.JobAssignmen
 				return
 			}
 			lastPush = time.Now()
-			a.reportProgress(jobCtx, jobID, models.JobProgressUpdate{
+			upd := models.JobProgressUpdate{
 				NodeID:        a.nodeID,
 				Status:        models.JobStatusTranscoding,
 				Stage:         "encode",
@@ -450,9 +462,20 @@ func (a *Agent) executeJob(parentCtx context.Context, assign models.JobAssignmen
 				EstimatedSize: estSize,
 				CommandLine:   plan.CommandPreview,
 				Sample:        sampleRes,
-			})
+			}
+			// Drop stale queued update in favor of latest metrics.
+			select {
+			case <-progCh:
+			default:
+			}
+			select {
+			case progCh <- upd:
+			default:
+			}
 		},
 	)
+	close(progCh)
+	<-progDone
 	if err != nil {
 		reportFail(err, logTail)
 		return
@@ -671,7 +694,26 @@ func (a *Agent) reportProgress(ctx context.Context, jobID string, upd models.Job
 }
 
 func (a *Agent) reportComplete(ctx context.Context, jobID string, req models.JobCompleteRequest) error {
-	return a.doJSON(ctx, http.MethodPost, "/api/worker/jobs/"+jobID+"/complete", req, nil)
+	var lastErr error
+	backoff := time.Second
+	for attempt := 0; attempt < 5; attempt++ {
+		reqCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		lastErr = a.doJSON(reqCtx, http.MethodPost, "/api/worker/jobs/"+jobID+"/complete", req, nil)
+		cancel()
+		if lastErr == nil {
+			return nil
+		}
+		if attempt < 4 {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(backoff):
+				backoff *= 2
+			}
+		}
+	}
+	log.Printf("[worker:%s] failed to report completion for job %s after 5 attempts: %v", a.cfg.NodeName, jobID, lastErr)
+	return lastErr
 }
 
 func (a *Agent) doJSON(ctx context.Context, method, path string, body any, out any) error {

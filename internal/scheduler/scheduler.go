@@ -40,7 +40,7 @@ func New(store *db.Store, monitor *mediaserver.Monitor, onEvent func(models.WSEv
 	}
 }
 
-// StartReaper marks dead workers offline and requeues orphaned jobs every 30s.
+// StartReaper marks dead workers offline, reaps stalled jobs, and requeues orphaned work every 30s.
 func (s *Scheduler) StartReaper(ctx context.Context) {
 	ticker := time.NewTicker(30 * time.Second)
 	defer ticker.Stop()
@@ -50,13 +50,18 @@ func (s *Scheduler) StartReaper(ctx context.Context) {
 			return
 		case <-ticker.C:
 			stale, err := s.store.MarkStaleNodesOffline(90 * time.Second)
-			if err != nil {
-				continue
-			}
-			if len(stale) > 0 {
+			if err == nil && len(stale) > 0 {
 				log.Printf("[scheduler] marked %d stale node(s) offline; requeuing orphaned jobs", len(stale))
 				_ = s.store.RequeueJobsForOfflineNodes(stale)
 				s.emit("nodes_updated", nil)
+			}
+			// Reap jobs that have stopped reporting progress (unless workers are suspended by Stream Guard).
+			ps := s.EffectivePause(time.Now())
+			if !(ps.Paused && ps.Action == "suspend_workers") {
+				if reaped, err := s.store.ReapStalledJobs(20 * time.Minute); err == nil && reaped > 0 {
+					log.Printf("[scheduler] reaped %d stalled job(s) with no progress updates; requeued files", reaped)
+					s.emit("job_updated", nil)
+				}
 			}
 		}
 	}
@@ -204,7 +209,11 @@ func (s *Scheduler) ClaimJob(req models.WorkerClaimRequest, baseURL string) (*mo
 			continue
 		}
 
-		plan, err := planner.Plan(f.Probe, *prof, node.Capabilities)
+		caps := node.Capabilities
+		if caps.OS == "" {
+			caps.OS = node.OS
+		}
+		plan, err := planner.Plan(f.Probe, *prof, caps)
 		if err != nil {
 			// This worker lacks the required codec encoder; let another worker handle it.
 			continue

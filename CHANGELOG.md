@@ -2,6 +2,13 @@
 
 All notable changes to **Muxarr** are automatically documented in this file via [Release Please](https://github.com/googleapis/release-please) using [Conventional Commits](https://www.conventionalcommits.org/).
 
+## [Unreleased]
+
+### Bug Fixes
+- **Intel QSV / VAAPI Pipeline Stability & 4K Performance:** Fixed Intel Quick Sync (`hevc_qsv` / `av1_qsv`) and VAAPI FFmpeg flag generation to initialize hardware devices based on the worker's OS (not the server's OS), derive Linux QSV cleanly from VAAPI (`vaapi -> qsv`), allocate explicit GPU surface pools (`hwupload=extra_hw_frames=64`), bound async queue depth (`-async_depth 4`), signal `main10` for 10-bit HEVC QSV, and enable safe QSV hardware decoding (excluding 10-bit H.264 Hi10P) to eliminate single-digit FPS CPU bottlenecks and mid-encode Intel Arc A310 surface deadlocks.
+- **FFmpeg Stall Watchdog & Pipe/Process-Group Safety:** Added a pause-aware inactivity watchdog to `RunEncode` (5-minute stall timeout) and a 10-minute timeout to `runSimpleFFmpeg` (sample testing, SSIM, VMAF) that forcefully terminates the entire FFmpeg process group/tree on hang or cancellation. Fixed `wg.Wait()` ordering before `cmd.Wait()` per Go's `os/exec` pipe contract and decoupled HTTP progress reporting into a non-blocking latest-update dispatcher so slow server responses cannot backpressure FFmpeg's stdout pipe.
+- **Completion Retries & Server-Side Stuck-Job Recovery:** Added exponential-backoff retries (5 attempts) to worker job completion reporting, added an `updated_at` timestamp column to the `jobs` table (with automatic SQLite migration), extended the server reaper to fail and requeue stalled jobs with no progress updates for 20 minutes (respecting Stream Guard pauses), and widened the canceled-job delivery window from 2 to 30 minutes.
+
 ## [0.1.0] - 2026-12-18
 
 ### Features

@@ -51,6 +51,7 @@ func Detect(ctx context.Context, ffmpegPath string) models.HardwareCapabilities 
 	}
 
 	caps := models.HardwareCapabilities{
+		OS:          runtime.GOOS,
 		CPUCores:    runtime.NumCPU(),
 		VAAPIDevice: findVAAPIDevice(),
 	}
@@ -192,8 +193,19 @@ func smokeTestEncoder(ctx context.Context, ffmpegPath string, cand candidateEnco
 	args := []string{"-hide_banner", "-loglevel", "error"}
 	if cand.Backend == "vaapi" && vaapiDev != "" {
 		args = append(args, "-vaapi_device", vaapiDev)
-	} else if cand.Backend == "qsv" && runtime.GOOS == "linux" && vaapiDev != "" {
-		args = append(args, "-init_hw_device", "qsv=qsv:hw_any,child_device="+vaapiDev)
+	} else if cand.Backend == "qsv" {
+		if runtime.GOOS == "linux" && vaapiDev != "" {
+			args = append(args,
+				"-init_hw_device", "vaapi=va:"+vaapiDev,
+				"-init_hw_device", "qsv=qs@va",
+				"-filter_hw_device", "qs",
+			)
+		} else {
+			args = append(args,
+				"-init_hw_device", "qsv=qs:hw_any",
+				"-filter_hw_device", "qs",
+			)
+		}
 	}
 
 	args = append(args,
@@ -202,14 +214,17 @@ func smokeTestEncoder(ctx context.Context, ffmpegPath string, cand candidateEnco
 		"-frames:v", "5",
 	)
 
-	if cand.Backend == "vaapi" {
-		args = append(args, "-vf", "format="+pixFmt+",hwupload")
+	if cand.Backend == "vaapi" || cand.Backend == "qsv" {
+		args = append(args, "-vf", "format="+pixFmt+",hwupload=extra_hw_frames=64")
 	} else {
 		args = append(args, "-pix_fmt", pixFmt)
 	}
 
 	args = append(args, "-c:v", cand.Name)
-	if cand.Name == "hevc_nvenc" && pixFmt == "p010le" {
+	if cand.Backend == "qsv" {
+		args = append(args, "-async_depth", "4")
+	}
+	if (cand.Name == "hevc_nvenc" || cand.Name == "hevc_qsv") && pixFmt == "p010le" {
 		args = append(args, "-profile:v", "main10")
 	}
 	args = append(args, "-f", "null", "-")
