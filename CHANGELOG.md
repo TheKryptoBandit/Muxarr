@@ -2,6 +2,13 @@
 
 All notable changes to **Muxarr** are automatically documented in this file via [Release Please](https://github.com/googleapis/release-please) using [Conventional Commits](https://www.conventionalcommits.org/).
 
+## [0.1.1](https://github.com/TheKryptoBandit/Muxarr/compare/v0.1.0...v0.1.1) (2027-01-01)
+
+
+### Bug Fixes
+
+* prevent Intel QSV/VAAPI transcode hangs and add stall recovery ([260bb66](https://github.com/TheKryptoBandit/Muxarr/commit/260bb663df0981d76729fea8adebe9ca231b60a5))
+
 ## [Unreleased]
 
 ### Bug Fixes

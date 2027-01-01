@@ -11,7 +11,7 @@ import (
 )
 
 // Version is automatically updated by release-please and can be overridden at build time via -ldflags -X.
-var Version = "0.1.0" // x-release-please-version
+var Version = "0.1.1" // x-release-please-version
 
 // Config holds startup configuration for Server, Worker, or All-in-One mode.
 type Config struct {
